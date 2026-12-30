@@ -79,10 +79,14 @@ def ask():
         return {'action': 'skip'}
 
 
-def open_browser(playwright, headless=True):
+def open_browser(playwright, headless=True, fresh=False):
     context = playwright.chromium.launch_persistent_context(
         str(PROFILE), headless=headless, channel='msedge',
         service_workers='block', viewport={'width': 1440, 'height': 900})
+    if fresh:
+        # 换账号：把 profile 里旧账号的 cookie 全清掉，从登录页重新扫。
+        context.clear_cookies()
+        return context
     if STATE.exists():
         try:
             context.add_cookies(json.loads(STATE.read_text(encoding='utf-8')).get('cookies', []))
@@ -95,23 +99,51 @@ def cmd_list(args):
     import run
     from playwright.sync_api import sync_playwright
 
-    with sync_playwright() as playwright:
-        context = open_browser(playwright, headless=not args.show)
-        page = context.pages[0] if context.pages else context.new_page()
-        client = run.Client(page)
-        context.route('**/run/gateway/t/stu/**', client.route)
-        page.goto(f'https://{run.HOST}/mySpace', wait_until='domcontentloaded', timeout=60000)
-        smart = run.wait_login(context, client, args.timeout)
-        flip = []
+    def list_flip():
         try:
-            flip = run.FlipClient(context).courses()
+            return run.FlipClient(context).courses()
         except run.ApiError as error:
             log(f'翻转课列表读取失败：{error}')
-        context.storage_state(path=str(STATE))
+            return []
+
+    def emit_courses(smart, flip):
         emit(event='courses',
              smart=[{'id': c['course_id'], 'class_id': c['class_id'], 'name': c['name']}
                     for c in smart],
              flip=[{'id': c['course_id'], 'name': c['name']} for c in flip])
+
+    with sync_playwright() as playwright:
+        context = open_browser(playwright, headless=not args.show, fresh=args.fresh_login)
+        page = context.pages[0] if context.pages else context.new_page()
+
+        if args.fresh_login:
+            log('已清掉旧登录态，请在打开的浏览器里扫码登录新账号喵…')
+        else:
+            # 翻转课先来：它只依赖 wenda/studyresources 的 cookie，不需要智慧课程主机。
+            flip = list_flip()
+            emit_courses([], flip)  # 先让界面把翻转课显示出来
+
+        # 智慧课程：完整等登录，登录成功后把智慧课程补上；超时也保留翻转课。
+        smart = []
+        try:
+            client = run.Client(page)
+            context.route('**/run/gateway/t/stu/**', client.route)
+            page.goto(f'https://{run.HOST}/mySpace', wait_until='domcontentloaded', timeout=60000)
+            smart = run.wait_login(context, client, args.timeout)
+        except run.ApiError as error:
+            log(f'智慧课程列表读取失败：{error}')
+        except Exception as error:
+            log(f'智慧课程列表读取失败：{type(error).__name__}: {error}')
+
+        if smart or args.fresh_login:
+            # 登录后重新取翻转课，保证列的是刚登录账号的课。
+            flip = list_flip()
+            emit_courses(smart, flip)
+        if not smart and args.fresh_login:
+            log('没有等到登录，这次不列课程；想用原账号就点“读取课程”喵')
+        # 换账号失败时不要把旧账号的登录态覆盖成空。
+        if smart or not args.fresh_login:
+            context.storage_state(path=str(STATE))
         context.close()
 
 
@@ -276,8 +308,18 @@ def main():
     parser.add_argument('--homework')
     parser.add_argument('--title')
     parser.add_argument('--show', action='store_true', help='列课程时显示浏览器窗口')
+    parser.add_argument('--fresh-login', action='store_true', help='清掉旧登录态，换账号扫码')
+    parser.add_argument('--profile', default='.session', metavar='DIR',
+                        help='用指定账号档案目录，默认 .session')
     parser.add_argument('--timeout', type=int, default=600)
     args = parser.parse_args()
+    if not re.fullmatch(r'[A-Za-z0-9._-]{1,64}', args.profile):
+        die('--profile 只能是字母数字和 . _ - 组成的目录名')
+    global PROFILE, STATE
+    PROFILE = HERE / args.profile
+    STATE = PROFILE / 'auth-state.json'
+    if not STATE.exists() and (PROFILE / 'state.json').exists():
+        STATE = PROFILE / 'state.json'
     if args.command == 'list':
         cmd_list(args)
     elif args.command == 'homework':

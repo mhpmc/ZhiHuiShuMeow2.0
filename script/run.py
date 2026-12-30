@@ -2,6 +2,7 @@ import argparse
 import hashlib
 import json
 import math
+import re
 import sys
 import time
 from datetime import datetime, timezone
@@ -33,8 +34,21 @@ BOOTSTRAP = r"""async () => {
         });
     if (!src) return false;
     const mod = await import(src);
-    if (typeof mod.v !== 'function' || !String(mod.v).includes('.post(')) return false;
-    window.__smartCourseRequest = mod.v;
+    // 新版前端把请求函数从导出名 v 改成了 aA，但函数名仍保留 postJsonFetch。
+    // 新版有两个变体，优先用 smart 接口在用的 postJsonFetch$2。
+    let fn = null;
+    let fallback = null;
+    for (const value of Object.values(mod)) {
+        if (typeof value === 'function' && String(value).includes('.post(')
+            && String(value).includes('postJsonFetch')) {
+            if (value.name === 'postJsonFetch$2') { fn = value; break; }
+            if (!fallback) fallback = value;
+        }
+    }
+    if (!fn) fn = fallback;
+    if (!fn && typeof mod.v === 'function' && String(mod.v).includes('.post(')) fn = mod.v;
+    if (!fn) return false;
+    window.__smartCourseRequest = fn;
     return true;
 }"""
 CALL = r"""async ({url, params}) => {
@@ -463,6 +477,7 @@ def process(client, course, row, interval, checkpoint):
 
 def wait_login(context, client, timeout):
     deadline = time.monotonic() + timeout
+    bridge_missing_since = None
     print('喵(๑°3°๑) 请在打开的浏览器中登录呀～登录后本喵会自动开始，不用按回车或打开 F12 喵！', flush=True)
     while time.monotonic() < deadline:
         pages = [p for p in context.pages if not p.is_closed()]
@@ -472,24 +487,40 @@ def wait_login(context, client, timeout):
             if urlsplit(page.url).hostname != HOST:
                 continue
             client.page = page
+            connected = False
             try:
-                if client.connect():
+                connected = client.connect()
+            except Exception:
+                connected = False  # 登录跳转可能正在替换 JS 上下文
+            if connected:
+                bridge_missing_since = None
+                try:
                     data = client.call('center/course-list', {})
                     return course_list(data)
-            except ApiError as error:
-                # Authentication errors during login are expected; schema
-                # errors on a successful list are not silently retried.
-                if '结构' in str(error) or '缺少' in str(error):
-                    raise
-            except Exception:
-                pass  # Login navigation can replace the JavaScript context.
+                except ApiError as error:
+                    # Authentication errors during login are expected; schema
+                    # errors on a successful list are not silently retried.
+                    message = str(error)
+                    if '结构' in message or '缺少' in message:
+                        raise
+                    code = re.search(r'业务码\s*(\d+)', message)
+                    if code and code.group(1) not in ('401', '403'):
+                        raise
+                except Exception:
+                    pass
+            else:
+                if bridge_missing_since is None:
+                    bridge_missing_since = time.monotonic()
+                elif time.monotonic() - bridge_missing_since > 30:
+                    raise ApiError('喵…登录页已经过去了，但页面的请求模块找不到，前端可能改版啦；'
+                                   '请把这条消息发给作者喵')
         pages[-1].wait_for_timeout(1000)
     raise ApiError('喵呜?Ծ‸Ծ 等待登录超时啦，请重新启动，再陪本喵登录一次吧')
 
 
 def run(args):
     from playwright.sync_api import sync_playwright
-    profile = ROOT / '.session'
+    profile = ROOT / args.profile
     output = ROOT / 'output'
     output.mkdir(parents=True, exist_ok=True)
     target = output / (datetime.now().strftime('%Y%m%d-%H%M%S-%f') + '.json')
@@ -517,6 +548,8 @@ def run(args):
             context = playwright.chromium.launch_persistent_context(str(profile), **options)
             try:
                 state_file = profile / 'auth-state.json'
+                if not state_file.exists() and (profile / 'state.json').exists():
+                    state_file = profile / 'state.json'
                 if args.fresh_login:
                     context.clear_cookies()
                 elif state_file.exists():
@@ -527,14 +560,21 @@ def run(args):
                 page = context.pages[0] if context.pages else context.new_page()
                 client = Client(page)
                 context.route('**/run/gateway/t/stu/**', client.route)
-                page.goto(f'https://{HOST}/mySpace', wait_until='domcontentloaded', timeout=60000)
-                courses = wait_login(context, client, args.login_timeout)
-                context.storage_state(path=str(state_file))
                 if args.no_smart:
+                    # 只刷翻转课时不碰智慧课程主机，省掉一次登录等待。
                     courses = []
-                elif args.course:
-                    wanted = set(args.course)
-                    courses = [c for c in courses if c['course_id'] in wanted]
+                else:
+                    page.goto(f'https://{HOST}/mySpace', wait_until='domcontentloaded', timeout=60000)
+                    try:
+                        courses = wait_login(context, client, args.login_timeout)
+                    except ApiError as error:
+                        # 智慧课程登录/列表失败不该把翻转课也拖死。
+                        print(f'喵…(ಥ_ಥ) 智慧课程读取失败：{error}，先继续翻转课喵～', flush=True)
+                        courses = []
+                    if args.course:
+                        wanted = set(args.course)
+                        courses = [c for c in courses if c['course_id'] in wanted]
+                context.storage_state(path=str(state_file))
                 report['courses'] = courses
                 save()
                 print(f'喵~(๑＞ڡ＜)☆ 找到 {len(courses)} 门智慧课程啦！', flush=True)
@@ -694,7 +734,11 @@ def main():
     parser.add_argument('--no-smart', action='store_true', help='跳过智慧课程，只处理翻转课喵')
     parser.add_argument('--course', action='append', default=[], metavar='ID',
                         help='只处理指定智慧课程 ID，可重复喵')
+    parser.add_argument('--profile', default='.session', metavar='DIR',
+                        help='用指定账号档案目录，默认 .session；换账号时用 .session-other 喵')
     args = parser.parse_args()
+    if not re.fullmatch(r'[A-Za-z0-9._-]{1,64}', args.profile):
+        parser.error('喵?！(>﹏<) --profile 只能是字母数字和 . _ - 组成的目录名喵')
     if not math.isfinite(args.interval) or not 0.5 <= args.interval <= 60:
         parser.error('喵?！(>﹏<) --interval 必须为 0.5 到 60 秒喵')
     if not 30 <= args.login_timeout <= 7200:

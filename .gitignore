@@ -1,0 +1,5 @@
+script/config.json
+script/.session*/
+script/output/
+__pycache__/
+*.pyc

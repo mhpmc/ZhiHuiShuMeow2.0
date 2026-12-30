@@ -1,6 +1,8 @@
 @echo off
 setlocal EnableExtensions
 chcp 65001 >nul
+set "PYTHONUTF8=1"
+set "PYTHONIOENCODING=utf-8"
 cd /d "%~dp0"
 
 rem Pick a Python 3.11+ interpreter: python first, then the py launcher.
@@ -44,13 +46,33 @@ if errorlevel 1 (
     echo 喵~ 依赖装好啦，开始刷课喵～
 )
 
-rem No arguments: open the Tkinter UI. With arguments: keep the old CLI.
-if "%~1"=="" (
-    %PYRUN% "script\ui.py"
-) else (
-    %PYRUN% "script\run.py" %*
-)
+rem No arguments: let the user pick terminal or UI. With arguments: keep the old CLI.
+if not "%~1"=="" goto cli
+
+echo 喵~ 今天想用哪种方式呀？
+echo    [1] 终端：菜单选课、刷课、AI 答题，日志实时滚喵～
+echo    [2] 界面：窗口里选课、AI 答题喵～
+set "MODE="
+set /p "MODE=输入 1 或 2，直接回车默认终端喵： "
+if "%MODE%"=="2" goto ui
+goto term
+
+:term
+%PYRUN% "script\terminal.py"
 set "CODE=%ERRORLEVEL%"
+goto done
+
+:ui
+%PYRUN% "script\ui.py"
+set "CODE=%ERRORLEVEL%"
+goto done
+
+:cli
+%PYRUN% "script\run.py" %*
+set "CODE=%ERRORLEVEL%"
+goto done
+
+:done
 if not "%CODE%"=="0" (
     echo.
     echo 喵…本次退出码 %CODE%，结果在 script\output 里喵～

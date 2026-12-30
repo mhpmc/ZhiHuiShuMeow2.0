@@ -19,6 +19,7 @@ import ai
 HERE = Path(__file__).resolve().parent
 PYTHON = sys.executable
 NO_WINDOW = 0x08000000 if sys.platform == 'win32' else 0
+VERSION = '2.2'
 
 CHECK = '☑'
 UNCHECK = '☐'
@@ -31,6 +32,16 @@ ACCENT = '#2f6feb'
 OK_BG = '#e7f7ee'
 WARN_BG = '#fff7e0'
 BAD_BG = '#ffecec'
+
+# 水蓝色猫娘配色
+PINK_BG = '#eef9ff'
+PINK_HEAD = '#cdeeff'
+PINK_DEEP = '#1f6f9f'
+PINK_BTN = '#a8dcff'
+PINK_BTN_ACTIVE = '#8ccfff'
+PINK_LINE = '#b5e0ff'
+TEXT = '#2c4a5e'
+TEXT_STRONG = '#1d3b4f'
 
 
 class Job:
@@ -74,8 +85,19 @@ class Job:
 class App:
     def __init__(self, root):
         self.root = root
-        self.root.title('智慧树小助手')
-        self.root.geometry('1180x840')
+        self.root.title(f'智慧树喵喵助手 {VERSION} ♪')
+        self.root.configure(bg=PINK_BG)
+        try:
+            self.root.attributes('-alpha', 0.85)
+        except Exception:
+            pass
+        try:
+            icon = tk.PhotoImage(file=str(HERE / 'assets' / 'catgirl_icon.png'))
+            self.root.iconphoto(True, icon)
+            self._icon = icon
+        except Exception:
+            pass
+        self.root.geometry('1180x920')
         self.root.minsize(980, 700)
         self.jobs = []
         self.current = None
@@ -87,6 +109,8 @@ class App:
         self.var_key = tk.StringVar(value=config.get('deepseek_api_key', ''))
         self.var_base = tk.StringVar(value=config.get('base_url', ai.DEFAULT_BASE))
         self.var_model = tk.StringVar(value=config.get('model', ai.DEFAULT_MODEL))
+        self.var_search = tk.BooleanVar(value=bool(config.get('web_search', True)))
+        self.var_effort = tk.StringVar(value=config.get('reasoning_effort', ai.DEFAULT_EFFORT))
         self.status = tk.StringVar(value='就绪')
         self._style()
         self._build()
@@ -101,29 +125,79 @@ class App:
                 break
             except Exception:
                 continue
-        style.configure('.', font=FONT)
-        style.configure('TButton', padding=(12, 6), font=FONT)
-        style.configure('TLabel', font=FONT)
-        style.configure('TLabelframe.Label', font=FONT_BOLD, foreground='#253858')
-        style.configure('Treeview', rowheight=30, font=FONT, background='#ffffff',
-                        fieldbackground='#ffffff')
-        style.configure('Treeview.Heading', font=FONT_BOLD, padding=(6, 6))
-        style.map('Treeview', background=[('selected', '#d7e7ff')],
-                  foreground=[('selected', '#10233f')])
+        style.configure('.', font=FONT, background=PINK_BG, foreground=TEXT)
+        style.configure('TFrame', background=PINK_BG)
+        style.configure('TLabel', background=PINK_BG, foreground=TEXT)
+        style.configure('TLabelframe', background=PINK_BG, bordercolor=PINK_LINE)
+        style.configure('TLabelframe.Label', font=FONT_BOLD, foreground=PINK_DEEP,
+                        background=PINK_BG)
+        style.configure('TButton', padding=(12, 6), font=FONT_BOLD,
+                        background=PINK_BTN, foreground=TEXT_STRONG, bordercolor=PINK_LINE)
+        style.map('TButton', background=[('active', PINK_BTN_ACTIVE), ('pressed', PINK_BTN_ACTIVE)],
+                  foreground=[('active', TEXT_STRONG)])
+        style.configure('TCheckbutton', background=PINK_BG, foreground=TEXT)
+        style.map('TCheckbutton', background=[('active', PINK_BG)])
+        style.configure('TCombobox', fieldbackground='#ffffff', foreground=TEXT_STRONG)
+        style.configure('Treeview', rowheight=30, font=FONT, background='#f7fdff',
+                        fieldbackground='#f7fdff', foreground=TEXT)
+        style.configure('Treeview.Heading', font=FONT_BOLD, padding=(6, 6),
+                        background=PINK_HEAD, foreground=PINK_DEEP)
+        style.map('Treeview', background=[('selected', '#cfeaff')],
+                  foreground=[('selected', '#123f5a')])
+        style.map('Treeview.Heading', background=[('active', '#b7e3ff')])
+
+    # ---------- 背景层（不透明） ----------
+    def _make_background(self):
+        self._bg_window = tk.Toplevel(self.root)
+        self._bg_window.overrideredirect(True)
+        self._bg_window.configure(bg=PINK_BG)
+        try:
+            self._bg_window.attributes('-toolwindow', True)
+        except Exception:
+            pass
+        canvas = tk.Canvas(self._bg_window, highlightthickness=0, bd=0, bg=PINK_BG)
+        canvas.pack(fill='both', expand=True)
+        self._bg_photo = tk.PhotoImage(file=str(HERE / 'assets' / 'bg.png'))
+        canvas.create_image(0, 0, image=self._bg_photo, anchor='nw')
+        self._bg_window.lower(self.root)
+        self.root.bind('<Configure>', self._sync_bg_window, add='+')
+        self.root.bind('<Map>', self._bg_on_map, add='+')
+        self.root.bind('<Unmap>', self._bg_on_unmap, add='+')
+        self.root.after(60, self._sync_bg_window)
+
+    def _bg_on_map(self, event=None):
+        try:
+            self._bg_window.deiconify()
+            self._bg_window.lower(self.root)
+            self._sync_bg_window()
+        except Exception:
+            pass
+
+    def _bg_on_unmap(self, event=None):
+        try:
+            self._bg_window.withdraw()
+        except Exception:
+            pass
+
+    def _sync_bg_window(self, event=None):
+        if event is not None and getattr(event, 'widget', None) is not self.root:
+            return
+        try:
+            if self.root.state() == 'iconic':
+                return
+            width = self.root.winfo_width()
+            height = self.root.winfo_height()
+            if width > 1 and height > 1:
+                self._bg_window.geometry(
+                    f'{width}x{height}+{self.root.winfo_rootx()}+{self.root.winfo_rooty()}')
+                self._bg_window.lower(self.root)
+        except Exception:
+            pass
 
     def _build(self):
-        header = tk.Frame(self.root, bg=ACCENT, height=58)
-        header.pack(fill='x')
-        tk.Label(header, text='智慧树小助手', bg=ACCENT, fg='white',
-                 font=TITLE_FONT).pack(side='left', padx=16, pady=10)
-        tk.Label(header, text='智慧课程 / 翻转课 · DeepSeek 智能答题', bg=ACCENT,
-                 fg='#dbe9ff', font=FONT).pack(side='left')
-
-        body = ttk.Frame(self.root, padding=(10, 8))
-        body.pack(fill='both', expand=True)
-
-        settings = ttk.LabelFrame(body, text='DeepSeek 官方 API', padding=8)
-        settings.pack(fill='x')
+        self._make_background()
+        settings = ttk.LabelFrame(self.root, text='DeepSeek 官方 API ♪', padding=8)
+        settings.pack(fill='x', padx=14, pady=(10, 0))
         ttk.Label(settings, text='API Key').grid(row=0, column=0, sticky='w', padx=(0, 6))
         ttk.Entry(settings, textvariable=self.var_key, width=46, show='*').grid(
             row=0, column=1, padx=4, sticky='we')
@@ -135,27 +209,35 @@ class App:
         ttk.Label(settings, text='模型').grid(row=1, column=2, padx=4, pady=(4, 0))
         ttk.Entry(settings, textvariable=self.var_model, width=18).grid(
             row=1, column=3, padx=4, pady=(4, 0), sticky='we')
+        ttk.Checkbutton(settings, text='联网搜索（服务端工具，只算 token）',
+                        variable=self.var_search).grid(
+            row=2, column=0, columnspan=2, sticky='w', pady=(6, 0))
+        ttk.Label(settings, text='思考强度').grid(row=2, column=2, padx=4, pady=(6, 0))
+        ttk.Combobox(settings, textvariable=self.var_effort, width=10, state='readonly',
+                     values=('none', 'low', 'high', 'max')).grid(
+            row=2, column=3, padx=4, pady=(6, 0), sticky='we')
         settings.columnconfigure(1, weight=1)
 
-        toolbar = ttk.Frame(body)
-        toolbar.pack(fill='x', pady=(8, 2))
-        for text, command in (('读取课程', self.load_courses),
-                              ('全选刷课', lambda: self.set_all(True)),
+        toolbar = ttk.Frame(self.root)
+        toolbar.pack(fill='x', padx=14, pady=(8, 2))
+        for text, command in (('读取课程♡', self.load_courses),
+                              ('切换账号♡', self.switch_account),
+                              ('全选刷课♪', lambda: self.set_all(True)),
                               ('全不选', lambda: self.set_all(False)),
-                              ('开始刷课', self.start_brush),
-                              ('读取作业/测验', self.load_homework),
-                              ('AI 答题（选中）', self.start_answer),
+                              ('开始刷课♪', self.start_brush),
+                              ('读取作业/测验♡', self.load_homework),
+                              ('AI 答题（选中）♪', self.start_answer),
                               ('停止', self.stop_current)):
             ttk.Button(toolbar, text=text, command=command).pack(side='left', padx=3)
 
-        hint = ttk.Label(body, text='提示：点表格里的 ☐ 切换勾选；AI 只给答案，提交前请自己再看一眼。',
-                         foreground='#5b6b85')
-        hint.pack(fill='x', pady=(0, 4))
+        hint = ttk.Label(self.root, text='提示：点表格里的 ☐ 切换勾选～ AI 只给答案，提交前喵一眼哦♡',
+                         foreground=PINK_DEEP)
+        hint.pack(fill='x', padx=14, pady=(0, 4))
 
-        course_box = ttk.LabelFrame(body, text='课程', padding=6)
-        course_box.pack(fill='both', expand=True)
+        course_box = ttk.LabelFrame(self.root, text='课程 ♪', padding=6)
+        course_box.pack(fill='x', padx=14, pady=(4, 0))
         columns = ('source', 'name', 'brush', 'work')
-        self.course_tree = ttk.Treeview(course_box, columns=columns, show='headings', height=7)
+        self.course_tree = ttk.Treeview(course_box, columns=columns, show='headings', height=4)
         for key, text, width, anchor in (('source', '来源', 110, 'center'),
                                          ('name', '课程', 620, 'w'),
                                          ('brush', '刷课', 90, 'center'),
@@ -165,10 +247,10 @@ class App:
         self.course_tree.pack(fill='both', expand=True)
         self.course_tree.bind('<Button-1>', self.toggle_course)
 
-        hw_box = ttk.LabelFrame(body, text='作业 / 测验（勾选要 AI 处理的条目）', padding=6)
-        hw_box.pack(fill='both', expand=True, pady=(8, 0))
+        hw_box = ttk.LabelFrame(self.root, text='作业 / 测验（勾选要 AI 处理的条目）♡', padding=6)
+        hw_box.pack(fill='x', padx=14, pady=(8, 0))
         hw_columns = ('course', 'title', 'status', 'select')
-        self.hw_tree = ttk.Treeview(hw_box, columns=hw_columns, show='headings', height=7)
+        self.hw_tree = ttk.Treeview(hw_box, columns=hw_columns, show='headings', height=4)
         for key, text, width, anchor in (('course', '课程', 280, 'w'),
                                          ('title', '标题', 480, 'w'),
                                          ('status', '状态', 110, 'center'),
@@ -178,17 +260,22 @@ class App:
         self.hw_tree.pack(fill='both', expand=True)
         self.hw_tree.bind('<Button-1>', self.toggle_homework)
 
-        log_box = ttk.LabelFrame(body, text='日志', padding=6)
-        log_box.pack(fill='both', expand=True, pady=(8, 0))
-        self.log_text = scrolledtext.ScrolledText(log_box, height=10, state='disabled',
-                                                  font=MONO_FONT, background='#fbfcfe',
-                                                  relief='flat')
+        log_box = ttk.LabelFrame(self.root, text='日志 ♪', padding=6)
+        log_box.pack(fill='both', expand=True, padx=14, pady=(6, 2))
+        self.log_text = scrolledtext.ScrolledText(log_box, height=4, state='disabled',
+                                                  font=MONO_FONT, background='#f2fbff',
+                                                  foreground=TEXT, relief='flat')
         self.log_text.pack(fill='both', expand=True)
 
-        status_bar = tk.Frame(self.root, bg='#eef2f8')
+        status_bar = tk.Frame(self.root, bg=PINK_HEAD)
         status_bar.pack(fill='x')
-        tk.Label(status_bar, textvariable=self.status, bg='#eef2f8', fg='#33415c',
-                 font=FONT, anchor='w').pack(fill='x', padx=12, pady=4)
+        tk.Label(status_bar, textvariable=self.status, bg=PINK_HEAD, fg=TEXT_STRONG,
+                 font=FONT, anchor='w').pack(side='left', fill='x', expand=True, padx=12, pady=4)
+        try:
+            self._status_photo = tk.PhotoImage(file=str(HERE / 'assets' / 'catgirl_icon.png'))
+            tk.Label(status_bar, image=self._status_photo, bg=PINK_HEAD).pack(side='right', padx=8)
+        except Exception:
+            pass
 
     def log(self, text):
         self.log_text.configure(state='normal')
@@ -200,7 +287,9 @@ class App:
     def save_config(self):
         ai.save_config({'deepseek_api_key': self.var_key.get().strip(),
                         'base_url': self.var_base.get().strip(),
-                        'model': self.var_model.get().strip()})
+                        'model': self.var_model.get().strip(),
+                        'web_search': bool(self.var_search.get()),
+                        'reasoning_effort': self.var_effort.get()})
         self.log('DeepSeek 配置已保存到 script/config.json（打包发送前记得删掉）')
 
     def test_api(self):
@@ -367,11 +456,18 @@ class App:
         self.hw_tree.item(iid, values=values)
 
     # ---------- 动作 ----------
-    def load_courses(self):
+    def load_courses(self, fresh=False):
         if self.current:
             self.log('已有任务在跑，先等它结束')
             return
-        self.start([str(HERE / 'worker.py'), 'list', '--show', '--timeout', '600'])
+        args = [str(HERE / 'worker.py'), 'list', '--show', '--timeout', '600']
+        if fresh:
+            args.append('--fresh-login')
+            self.log('切换账号：会清掉旧登录态，请用新账号扫码喵～')
+        self.start(args)
+
+    def switch_account(self):
+        self.load_courses(fresh=True)
 
     def start_brush(self):
         if self.current:
@@ -462,12 +558,13 @@ class App:
                 continue
 
         window = tk.Toplevel(self.root)
-        window.title('AI 答案确认（可以改，确认后才提交）')
+        window.title('AI 答案确认 ♪（可以改，确认后才提交）')
+        window.configure(bg=PINK_BG)
         window.geometry('1040x680')
         window.transient(self.root)
 
-        info = ttk.Label(window, text='绿色=把握高、黄色=中等、红色=偏低；选中某题可在下面改答案。',
-                         foreground='#5b6b85')
+        info = ttk.Label(window, text='绿色=把握高、黄色=中等、红色=偏低；选中某题可在下面改答案喵♡',
+                         foreground=PINK_DEEP)
         info.pack(fill='x', padx=10, pady=(8, 2))
 
         columns = ('no', 'type', 'stem', 'answer', 'conf')
